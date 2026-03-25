@@ -1,0 +1,2 @@
+# This directory stores downloaded ML models
+# Models are gitignored - run `uv run python -m superwords.download_models` to download
