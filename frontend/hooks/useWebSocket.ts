@@ -19,12 +19,12 @@ export interface PhraseConfig {
 
 // Default config values
 export const DEFAULT_PHRASE_CONFIG: PhraseConfig = {
-  silence_threshold_ms: 500,
+  silence_threshold_ms: 300,
   end_punctuation_marks: [".", "?", "!"],
   pause_punctuation_marks: [",", ";", ":"],
-  min_words_for_phrase: 1,
-  max_words_before_force: 50,
-  max_phrase_duration_ms: 10000,
+  min_words_for_phrase: 2,
+  max_words_before_force: 15,
+  max_phrase_duration_ms: 5000,
   min_phrase_duration_ms: 200,
   low_confidence_threshold: 0.5,
   emit_interim: true,
@@ -61,6 +61,7 @@ export interface PipelineMetrics {
   chunk_id: string;
   chunk_index: number | null;
   audio_bytes: number;
+  chunk_audio_ms?: number;
   audio_duration_ms: number;
   processed_audio_before_ms: number;
   processed_audio_after_ms?: number;
@@ -82,6 +83,7 @@ export interface PipelineMetrics {
     audio_decode_ms: number;
     transcription_ms: number;
     diarization_ms: number;
+    embedding_ms?: number;
     phrase_detection_ms: number;
     total_processing_ms: number;
     sent_at?: number;
@@ -159,6 +161,8 @@ export function useWebSocket({
   const wsRef = useRef<WebSocket | null>(null);
   const stopTimeoutRef = useRef<number | null>(null);
   const closeAfterStopRef = useRef(false);
+  const pendingChunksRef = useRef(0);
+  const MAX_PENDING_CHUNKS = 2;
 
   const connect = useCallback(() => {
     if (
@@ -175,6 +179,7 @@ export function useWebSocket({
     ws.onopen = () => {
       setIsConnected(true);
       setIsConnecting(false);
+      pendingChunksRef.current = 0;
       onConnect?.();
     };
 
@@ -207,6 +212,7 @@ export function useWebSocket({
           setConfig(newConfig);
           onConfig?.(newConfig);
         } else if (message.type === "metrics" && message.data) {
+          pendingChunksRef.current = Math.max(0, pendingChunksRef.current - 1);
           const metrics = message.data as PipelineMetrics;
           const receivedAt = Date.now();
           const enrichedMetrics: PipelineMetrics = {
@@ -264,6 +270,12 @@ export function useWebSocket({
       return;
     }
 
+    // Backpressure: drop chunk if server is behind
+    if (pendingChunksRef.current >= MAX_PENDING_CHUNKS) {
+      console.warn(`Dropping audio chunk: ${pendingChunksRef.current} chunks pending`);
+      return;
+    }
+
     // Convert Blob to base64
     const reader = new FileReader();
     const encodeStartedAt = performance.now();
@@ -277,9 +289,7 @@ export function useWebSocket({
         client_sent_at: clientSentAt,
       };
 
-      // Debug logging
-      console.log(`Sending audio chunk: ${audioData.size} bytes, type: ${audioData.type}`);
-
+      pendingChunksRef.current += 1;
       wsRef.current?.send(
         JSON.stringify({
           type: "audio",

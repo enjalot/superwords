@@ -12,7 +12,7 @@ from superwords.services.audio import decode_audio
 logger = logging.getLogger(__name__)
 
 # Model to use - options: "tiny", "base", "small", "medium", "large-v3", "turbo"
-DEFAULT_MODEL = "medium"
+DEFAULT_MODEL = "small"
 
 
 class TranscriptionService:

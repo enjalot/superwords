@@ -31,16 +31,20 @@ const SPEAKER_PALETTE = [
   },
 ];
 
-function speakerIndex(id: string) {
+function hashIndex(id: string) {
   return Array.from(id).reduce((sum, char) => sum + char.charCodeAt(0), 0) % SPEAKER_PALETTE.length;
 }
 
-export function getSpeakerStyle(id: string) {
-  return SPEAKER_PALETTE[speakerIndex(id)];
+export function getSpeakerStyle(id: string, speakerOrder?: string[]) {
+  if (speakerOrder && speakerOrder.length > 0) {
+    const idx = speakerOrder.indexOf(id);
+    if (idx >= 0) return SPEAKER_PALETTE[idx % SPEAKER_PALETTE.length];
+  }
+  return SPEAKER_PALETTE[hashIndex(id)];
 }
 
-export function getSpeakerColor(id: string) {
-  return getSpeakerStyle(id).line;
+export function getSpeakerColor(id: string, speakerOrder?: string[]) {
+  return getSpeakerStyle(id, speakerOrder).line;
 }
 
 export function getSpeakerLabel(id: string, labels?: Record<string, string>) {

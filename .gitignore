@@ -76,3 +76,5 @@ htmlcov/
 
 # Hugging Face cache (use project-local models instead)
 backend/.cache/
+
+frontend/tsconfig.tsbuildinfo

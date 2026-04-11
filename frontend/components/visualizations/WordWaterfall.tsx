@@ -155,7 +155,7 @@ export function WordWaterfall({
         >
           <div
             className="absolute left-3 top-3 text-xs font-semibold uppercase tracking-[0.18em]"
-            style={{ color: getSpeakerColor(speaker) }}
+            style={{ color: getSpeakerColor(speaker, speakerOrder) }}
           >
             {getSpeakerLabel(speaker, speakerLabels)}
           </div>
@@ -176,7 +176,7 @@ export function WordWaterfall({
                   left: `${laneOffset}%`,
                   top: word.y,
                   opacity: word.opacity,
-                  color: getSpeakerColor(word.speaker),
+                  color: getSpeakerColor(word.speaker, speakerOrder),
                   fontSize: word.fontSize,
                   fontWeight: 600,
                   lineHeight: 1.1,

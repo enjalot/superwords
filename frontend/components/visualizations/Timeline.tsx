@@ -137,7 +137,7 @@ export function Timeline({
       <div className="flex-1 overflow-y-auto pr-1">
         <div className="flex flex-col gap-4">
         {speakers.map((speaker) => {
-          const colors = getSpeakerStyle(speaker);
+          const colors = getSpeakerStyle(speaker, speakerOrder);
           const speakerPhrasesFiltered = speakerPhrases[speaker] || [];
           const laidOutPhrases = layoutPhrases(speakerPhrasesFiltered);
           const laneCount = Math.max(

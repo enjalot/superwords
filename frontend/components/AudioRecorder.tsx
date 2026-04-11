@@ -22,33 +22,47 @@ export function AudioRecorder({
 }: AudioRecorderProps) {
   const [isRecording, setIsRecording] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [wantRecording, setWantRecording] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
-  const isFirstChunkRef = useRef(true);
+  const chunkTimerRef = useRef<number | null>(null);
+  const isRecordingRef = useRef(false);
   const recordingStartedAtRef = useRef<number>(0);
   const lastChunkEndedAtRef = useRef<number>(0);
   const chunkIndexRef = useRef(0);
+  const onAudioDataRef = useRef(onAudioData);
+  onAudioDataRef.current = onAudioData;
   const timesliceMs = 2000;
+  const mimeType = "audio/webm;codecs=opus";
 
-  const startRecording = useCallback(async () => {
+  const scheduleStop = useCallback(() => {
+    if (chunkTimerRef.current !== null) {
+      window.clearTimeout(chunkTimerRef.current);
+    }
+    chunkTimerRef.current = window.setTimeout(() => {
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state === "recording") {
+        recorder.stop();
+      }
+    }, timesliceMs);
+  }, []);
+
+  const startMediaRecorder = useCallback(async () => {
     try {
       setError(null);
       chunksRef.current = [];
-      isFirstChunkRef.current = true;
       chunkIndexRef.current = 0;
       recordingStartedAtRef.current = Date.now();
       lastChunkEndedAtRef.current = recordingStartedAtRef.current;
 
-      // Check if any audio input devices exist
       const devices = await navigator.mediaDevices.enumerateDevices();
-      const audioInputs = devices.filter(d => d.kind === 'audioinput');
+      const audioInputs = devices.filter(d => d.kind === "audioinput");
 
       if (audioInputs.length === 0) {
         throw new Error("No microphone found. Please connect a microphone and try again.");
       }
 
-      // Request microphone access with simple constraints
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -59,8 +73,6 @@ export function AudioRecorder({
 
       streamRef.current = stream;
 
-      // Create MediaRecorder with WebM/Opus
-      const mimeType = "audio/webm;codecs=opus";
       if (!MediaRecorder.isTypeSupported(mimeType)) {
         throw new Error("WebM/Opus not supported in this browser");
       }
@@ -72,28 +84,21 @@ export function AudioRecorder({
 
       mediaRecorder.ondataavailable = (event) => {
         if (event.data.size > 0) {
-          // Accumulate all chunks
           chunksRef.current.push(event.data);
+        }
+      };
+
+      mediaRecorder.onstop = () => {
+        if (chunksRef.current.length > 0) {
+          // Each stop produces a standalone WebM file
+          const blob = new Blob(chunksRef.current, { type: mimeType });
+          chunksRef.current = [];
+
           chunkIndexRef.current += 1;
           const chunkEndedAt = Date.now();
-          const chunkStartedAt = lastChunkEndedAtRef.current || recordingStartedAtRef.current;
+          const chunkStartedAt = lastChunkEndedAtRef.current;
           lastChunkEndedAtRef.current = chunkEndedAt;
 
-          // Log the first chunk to debug
-          if (isFirstChunkRef.current) {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              const arr = new Uint8Array(reader.result as ArrayBuffer);
-              const hex = Array.from(arr.slice(0, 20)).map(b => b.toString(16).padStart(2, '0')).join('');
-              console.log(`First chunk header (hex): ${hex}`);
-            };
-            reader.readAsArrayBuffer(event.data);
-            isFirstChunkRef.current = false;
-          }
-
-          // Create a complete WebM blob from all accumulated chunks
-          // This ensures the WebM header is always included
-          const completeBlob = new Blob(chunksRef.current, { type: mimeType });
           const meta: AudioChunkMeta = {
             chunk_id: `chunk-${chunkIndexRef.current}-${chunkEndedAt}`,
             chunk_index: chunkIndexRef.current,
@@ -102,14 +107,25 @@ export function AudioRecorder({
             chunk_duration_ms: chunkEndedAt - chunkStartedAt,
             snapshot_started_at: recordingStartedAtRef.current,
             snapshot_duration_ms: chunkEndedAt - recordingStartedAtRef.current,
-            delta_bytes: event.data.size,
-            blob_bytes: completeBlob.size,
+            delta_bytes: blob.size,
+            blob_bytes: blob.size,
             mime_type: mimeType,
             timeslice_ms: timesliceMs,
           };
 
-          console.log(`Sending complete blob: ${completeBlob.size} bytes (${chunksRef.current.length} chunks)`);
-          onAudioData(completeBlob, meta);
+          onAudioDataRef.current(blob, meta);
+        }
+
+        // Restart if still recording
+        if (isRecordingRef.current && streamRef.current) {
+          try {
+            mediaRecorder.start();
+            scheduleStop();
+          } catch (e) {
+            console.error("Failed to restart recorder:", e);
+            isRecordingRef.current = false;
+            setIsRecording(false);
+          }
         }
       };
 
@@ -119,15 +135,16 @@ export function AudioRecorder({
         stopRecording();
       };
 
-      // Connect to WebSocket first
-      onConnect();
-
-      // Start recording with 2-second chunks (gives more audio per chunk)
-      mediaRecorder.start(timesliceMs);
       mediaRecorderRef.current = mediaRecorder;
+      isRecordingRef.current = true;
       setIsRecording(true);
+
+      // Start first recording cycle
+      mediaRecorder.start();
+      scheduleStop();
     } catch (err) {
       console.error("Failed to start recording:", err);
+      setWantRecording(false);
       if (err instanceof Error) {
         if (err.name === "NotAllowedError") {
           setError("Microphone access denied. Please allow microphone access in your browser settings.");
@@ -140,9 +157,24 @@ export function AudioRecorder({
         }
       }
     }
-  }, [onConnect, onAudioData]);
+  }, [scheduleStop]);
+
+  // Wait for WebSocket connection before starting recorder
+  useEffect(() => {
+    if (wantRecording && isConnected && !isRecording) {
+      startMediaRecorder();
+    }
+  }, [wantRecording, isConnected, isRecording, startMediaRecorder]);
 
   const stopRecording = useCallback(() => {
+    isRecordingRef.current = false;
+    setWantRecording(false);
+
+    if (chunkTimerRef.current !== null) {
+      window.clearTimeout(chunkTimerRef.current);
+      chunkTimerRef.current = null;
+    }
+
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       mediaRecorderRef.current.stop();
     }
@@ -161,6 +193,10 @@ export function AudioRecorder({
   // Cleanup on unmount
   useEffect(() => {
     return () => {
+      isRecordingRef.current = false;
+      if (chunkTimerRef.current !== null) {
+        window.clearTimeout(chunkTimerRef.current);
+      }
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((track) => track.stop());
       }
@@ -168,10 +204,11 @@ export function AudioRecorder({
   }, []);
 
   const handleClick = () => {
-    if (isRecording) {
+    if (isRecording || wantRecording) {
       stopRecording();
     } else {
-      startRecording();
+      setWantRecording(true);
+      onConnect();
     }
   };
 
@@ -196,6 +233,8 @@ export function AudioRecorder({
       <div className="text-sm text-muted-foreground">
         {isConnecting
           ? "Connecting..."
+          : wantRecording && !isRecording
+          ? "Waiting for connection..."
           : isRecording
           ? "Recording... Click to stop"
           : "Click to start recording"}

@@ -58,17 +58,24 @@ export function PerformanceTrace({ metrics }: PerformanceTraceProps) {
 
       <div className="space-y-3">
         {recent.map((item) => {
+          // ML tasks run in parallel, so individual times overlap.
+          // Show decode + max(transcription, diarization, embedding) + phrase as the bar.
+          const mlMax = Math.max(
+            item.server.transcription_ms,
+            item.server.diarization_ms,
+            item.server.embedding_ms ?? 0,
+          );
           const totalWidth = `${(item.server.total_processing_ms / maxTotal) * 100}%`;
           const decodeWidth = `${(item.server.audio_decode_ms / maxTotal) * 100}%`;
-          const transcriptionWidth = `${(item.server.transcription_ms / maxTotal) * 100}%`;
-          const diarizationWidth = `${(item.server.diarization_ms / maxTotal) * 100}%`;
+          const mlWidth = `${(mlMax / maxTotal) * 100}%`;
           const phraseWidth = `${(item.server.phrase_detection_ms / maxTotal) * 100}%`;
 
           return (
             <div key={item.chunk_id} className="rounded-xl border border-border/60 bg-card p-3">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                 <span className="font-semibold">Chunk {item.chunk_index ?? "?"}</span>
-                <span className="text-muted-foreground">{item.audio_duration_ms}ms audio</span>
+                <span className="text-muted-foreground">{item.chunk_audio_ms ?? item.audio_duration_ms}ms chunk</span>
+                <span className="text-muted-foreground">{item.audio_duration_ms}ms total</span>
                 <span className="text-muted-foreground">{item.speaker}</span>
                 <span className="text-muted-foreground">{item.speaker_source ?? "diarization"}</span>
                 <span className="text-muted-foreground">{formatMs(item.end_to_end_ms)}</span>
@@ -79,13 +86,8 @@ export function PerformanceTrace({ metrics }: PerformanceTraceProps) {
                   <div className="h-full bg-slate-400" style={{ width: decodeWidth }} title="decode" />
                   <div
                     className="h-full bg-blue-500"
-                    style={{ width: transcriptionWidth }}
-                    title="transcription"
-                  />
-                  <div
-                    className="h-full bg-emerald-500"
-                    style={{ width: diarizationWidth }}
-                    title="diarization"
+                    style={{ width: mlWidth }}
+                    title="ML (parallel)"
                   />
                   <div
                     className="h-full bg-amber-500"
@@ -94,10 +96,11 @@ export function PerformanceTrace({ metrics }: PerformanceTraceProps) {
                   />
                 </div>
               </div>
-              <div className="mt-3 grid gap-2 text-xs text-muted-foreground md:grid-cols-4">
+              <div className="mt-3 grid gap-2 text-xs text-muted-foreground md:grid-cols-5">
                 <span>decode {formatMs(item.server.audio_decode_ms)}</span>
                 <span>transcribe {formatMs(item.server.transcription_ms)}</span>
                 <span>diarize {formatMs(item.server.diarization_ms)}</span>
+                <span>embed {formatMs(item.server.embedding_ms)}</span>
                 <span>phrase {formatMs(item.server.phrase_detection_ms)}</span>
               </div>
               <div className="mt-2 grid gap-2 text-xs text-muted-foreground md:grid-cols-3">

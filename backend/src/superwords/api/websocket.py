@@ -66,6 +66,7 @@ class AudioProcessor:
         self.speaker_embedding_service: Optional[SpeakerEmbeddingService] = None
         self._initialized = False
         self._audio_start_ms: Optional[int] = None  # When recording started
+        self._pcm_buffer: np.ndarray = np.array([], dtype=np.float32)
         self._processed_audio_ms: int = 0
         self._transcription_overlap_ms: int = 800
         self._speaker_window_ms: int = 4000
@@ -117,10 +118,10 @@ class AudioProcessor:
 
     async def process_audio(self, audio_data: bytes, client_meta: Optional[dict] = None) -> dict:
         """
-        Process audio and return transcript phrases.
+        Process an incremental audio chunk and return transcript phrases.
 
         Args:
-            audio_data: WebM/Opus encoded audio bytes (complete file with header)
+            audio_data: WebM/Opus encoded audio bytes (standalone chunk)
 
         Returns:
             Dict containing transcript phrases and timing metrics
@@ -134,6 +135,7 @@ class AudioProcessor:
             "chunk_id": client_meta.get("chunk_id") if client_meta else f"chunk-{server_received_ms}",
             "chunk_index": client_meta.get("chunk_index") if client_meta else None,
             "audio_bytes": len(audio_data),
+            "chunk_audio_ms": 0,
             "audio_duration_ms": 0,
             "processed_audio_before_ms": self._processed_audio_ms,
             "transcription_window_ms": 0,
@@ -150,6 +152,7 @@ class AudioProcessor:
                 "audio_decode_ms": 0.0,
                 "transcription_ms": 0.0,
                 "diarization_ms": 0.0,
+                "embedding_ms": 0.0,
                 "phrase_detection_ms": 0.0,
                 "total_processing_ms": 0.0,
             },
@@ -164,16 +167,13 @@ class AudioProcessor:
             )
             self.phrase_detector.start_session()
 
+        # Decode only this chunk (not the entire recording)
         decode_started = time.perf_counter()
-        pcm_audio = await decode_audio(audio_data)
+        pcm_chunk = await decode_audio(audio_data)
         metrics["server"]["audio_decode_ms"] = round((time.perf_counter() - decode_started) * 1000, 2)
-        if pcm_audio is None or len(pcm_audio) == 0:
-            metrics["server"]["total_processing_ms"] = round((time.perf_counter() - started_perf) * 1000, 2)
-            return {"phrases": [], "metrics": metrics}
 
-        duration_ms = self._duration_ms(pcm_audio)
-        metrics["audio_duration_ms"] = duration_ms
-        if duration_ms <= self._processed_audio_ms:
+        if pcm_chunk is None or len(pcm_chunk) == 0:
+            # Empty chunk — check for silence-based phrase completion
             phrase_started = time.perf_counter()
             phrases = self.phrase_detector.process_transcription(
                 segments=[],
@@ -186,25 +186,41 @@ class AudioProcessor:
             metrics["server"]["total_processing_ms"] = round((time.perf_counter() - started_perf) * 1000, 2)
             return {"phrases": [p.to_dict() for p in phrases], "metrics": metrics}
 
+        # Append to accumulated PCM buffer
+        self._pcm_buffer = np.concatenate([self._pcm_buffer, pcm_chunk])
+        chunk_duration_ms = self._duration_ms(pcm_chunk)
+        total_duration_ms = self._duration_ms(self._pcm_buffer)
+        metrics["chunk_audio_ms"] = chunk_duration_ms
+        metrics["audio_duration_ms"] = total_duration_ms
+
+        # Slice from the full buffer for each model
         transcription_audio, transcription_offset_ms = self._slice_for_transcription(
-            pcm_audio,
-            duration_ms,
+            self._pcm_buffer, total_duration_ms,
         )
-        diarization_audio = self._slice_for_diarization(pcm_audio)
+        diarization_audio = self._slice_for_diarization(self._pcm_buffer)
         metrics["transcription_window_ms"] = self._duration_ms(transcription_audio)
         metrics["transcription_offset_ms"] = transcription_offset_ms
         metrics["diarization_window_ms"] = self._duration_ms(diarization_audio)
 
-        transcription_started = time.perf_counter()
-        transcription_result = await self.transcription_service.transcribe_pcm(transcription_audio)
-        metrics["server"]["transcription_ms"] = round((time.perf_counter() - transcription_started) * 1000, 2)
+        # Run transcription, diarization, and embedding in parallel
+        timings: dict[str, float] = {}
 
-        diarization_started = time.perf_counter()
-        diarization_result = await self.diarization_service.process_pcm(diarization_audio)
-        metrics["server"]["diarization_ms"] = round((time.perf_counter() - diarization_started) * 1000, 2)
+        async def timed(name: str, coro):
+            t = time.perf_counter()
+            result = await coro
+            timings[name] = round((time.perf_counter() - t) * 1000, 2)
+            return result
+
+        transcription_result, diarization_result, seeded_embedding = await asyncio.gather(
+            timed("transcription_ms", self.transcription_service.transcribe_pcm(transcription_audio)),
+            timed("diarization_ms", self.diarization_service.process_pcm(diarization_audio)),
+            timed("embedding_ms", self.speaker_embedding_service.embed(diarization_audio)),
+        )
+        metrics["server"].update(timings)
+
+        # Determine speaker
         speaker = diarization_result.get("speaker", "SPEAKER_0")
         speaker_source = "diarization"
-        seeded_embedding = await self.speaker_embedding_service.embed(diarization_audio)
         metrics["embedding_mode"] = self.speaker_embedding_service.mode
         seeded_result = classify_embedding(seeded_embedding, self._speaker_profiles)
         if seeded_result is not None:
@@ -216,8 +232,8 @@ class AudioProcessor:
         metrics["speaker_source"] = speaker_source
         metrics["diarization_mode"] = self.diarization_service.mode
 
+        # Phrase detection
         if not transcription_result:
-            # No transcription - still check for silence-based phrase completion
             phrase_started = time.perf_counter()
             phrases = self.phrase_detector.process_transcription(
                 segments=[],
@@ -234,7 +250,6 @@ class AudioProcessor:
             transcription_offset_ms / 1000,
         )
 
-        # Process through phrase detector
         phrase_started = time.perf_counter()
         phrases = self.phrase_detector.process_transcription(
             segments=segments,
@@ -244,7 +259,7 @@ class AudioProcessor:
         metrics["server"]["phrase_detection_ms"] = round((time.perf_counter() - phrase_started) * 1000, 2)
         metrics["phrases_emitted"] = len(phrases)
         metrics["transcript_preview"] = transcription_result.get("text", "")[:120]
-        self._processed_audio_ms = max(self._processed_audio_ms, duration_ms)
+        self._processed_audio_ms = max(self._processed_audio_ms, total_duration_ms)
         metrics["processed_audio_after_ms"] = self._processed_audio_ms
         metrics["server"]["total_processing_ms"] = round((time.perf_counter() - started_perf) * 1000, 2)
 
@@ -261,6 +276,7 @@ class AudioProcessor:
     async def reset(self):
         """Reset the processor state for a new session."""
         self._audio_start_ms = None
+        self._pcm_buffer = np.array([], dtype=np.float32)
         self._processed_audio_ms = 0
         if self.phrase_detector:
             self.phrase_detector.reset()

@@ -20,18 +20,18 @@ class PhraseConfig:
     """Configuration for phrase detection - all parameters are tunable."""
 
     # Silence detection
-    silence_threshold_ms: int = 500  # ms of silence to consider end of phrase
+    silence_threshold_ms: int = 300  # ms of silence to consider end of phrase
 
     # Punctuation-based detection
     end_punctuation_marks: List[str] = field(default_factory=lambda: [".", "?", "!"])
     pause_punctuation_marks: List[str] = field(default_factory=lambda: [",", ";", ":"])
 
     # Word count thresholds
-    min_words_for_phrase: int = 1  # Minimum words before considering a phrase complete
-    max_words_before_force: int = 50  # Force emit after this many words
+    min_words_for_phrase: int = 2  # Minimum words before considering a phrase complete
+    max_words_before_force: int = 15  # Force emit after this many words
 
     # Time-based thresholds
-    max_phrase_duration_ms: int = 10000  # Force emit after this duration
+    max_phrase_duration_ms: int = 5000  # Force emit after this duration
     min_phrase_duration_ms: int = 200  # Don't emit phrases shorter than this
 
     # Confidence thresholds (Whisper word-level confidence)
@@ -64,12 +64,12 @@ class PhraseConfig:
     def from_dict(cls, data: Dict[str, Any]) -> "PhraseConfig":
         """Create config from dictionary."""
         return cls(
-            silence_threshold_ms=data.get("silence_threshold_ms", 500),
+            silence_threshold_ms=data.get("silence_threshold_ms", 300),
             end_punctuation_marks=data.get("end_punctuation_marks", [".", "?", "!"]),
             pause_punctuation_marks=data.get("pause_punctuation_marks", [",", ";", ":"]),
-            min_words_for_phrase=data.get("min_words_for_phrase", 1),
-            max_words_before_force=data.get("max_words_before_force", 50),
-            max_phrase_duration_ms=data.get("max_phrase_duration_ms", 10000),
+            min_words_for_phrase=data.get("min_words_for_phrase", 2),
+            max_words_before_force=data.get("max_words_before_force", 15),
+            max_phrase_duration_ms=data.get("max_phrase_duration_ms", 5000),
             min_phrase_duration_ms=data.get("min_phrase_duration_ms", 200),
             low_confidence_threshold=data.get("low_confidence_threshold", 0.5),
             emit_interim=data.get("emit_interim", True),
